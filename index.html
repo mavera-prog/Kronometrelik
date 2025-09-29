@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kronometre & Pomodoro PWA</title>
+<link rel="manifest" href="manifest.json">
+<style>
+body { font-family: Arial; text-align:center; background:#f4f4f9; color:#333; margin-top:30px; transition: background 0.3s, color 0.3s;}
+body.dark { background:#1e1e1e; color:#f4f4f9;}
+#time { font-size:3em; margin:20px 0;}
+button { padding:10px 20px; margin:5px; font-size:1em; border:none; border-radius:8px; cursor:pointer; transition:0.2s;}
+button:hover{opacity:0.8;}
+#start{background:#4caf50;color:white;} #stop{background:#f44336;color:white;}
+#reset{background:#2196f3;color:white;} #theme{background:#9c27b0;color:white;}
+#mode25{background:#ff9800;color:white;} #mode50{background:#ff5722;color:white;}
+#message{margin-top:20px; font-size:1.3em; color:#6a1b9a; font-weight:bold; white-space:pre-line;}
+#history{margin-top:30px; text-align:left; max-width:600px; margin-left:auto; margin-right:auto;}
+#history h2{font-size:1.5em;} table{width:100%; border-collapse:collapse;}
+th,td{border:1px solid #ccc; padding:5px; text-align:center;}
+</style>
+</head>
+<body>
+
+<h1>⏱ Kronometre & Pomodoro</h1>
+<div id="time">00:00:00</div>
+
+<div>
+<button id="start">Başlat</button>
+<button id="stop">Durdur</button>
+<button id="reset">Sıfırla</button>
+<button id="theme">Tema Değiştir</button>
+</div>
+
+<div style="margin-top:10px;">
+<button id="mode25">25 dk Ders + 5 dk Mola</button>
+<button id="mode50">50 dk Ders + 10 dk Mola</button>
+</div>
+
+<div id="message"></div>
+
+<div id="history">
+<h2>Geçmiş Kayıtlar</h2>
+<table>
+<thead><tr><th>Tarih</th><th>Seans Tipi</th><th>Süre</th></tr></thead>
+<tbody id="history-body"></tbody>
+</table>
+<p id="weekly-total"></p>
+<p id="monthly-total"></p>
+<p id="weekly-average"></p>
+</div>
+
+<audio id="alarm-sound" src="https://www.soundjay.com/buttons/sounds/beep-07.mp3" preload="auto"></audio>
+
+<script>
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('service-worker.js').then(()=>console.log('Service Worker kaydedildi.'));
+}
+
+let timer, startTime, pausedTime=0;
+let running=false, pomodoroMode=null, inBreak=false;
+let lessonSeconds=25*60, breakSeconds=5*60;
+let remainingMessageTime=0;
+
+const messages={
+  25:"BACIM BU SÜREYLE PAROL BİLE OLUNMAZ HA GAYRET DEVAM ET",
+  60:"İSTERSEN Bİ MOLA VER AMA ÇOK UZUN SURMESİN",
+  90:"İŞTE BİZ O GÜN ATANACAĞIZ",
+  100:"100. DAKİKAYA GELDİN HELAL OLSUN",
+  120:"ELİFLER İÇİN SMOKİNG . BEYZALAR İÇİN KAHVE . KUDRETLER İÇİN ÇAY MOLASI",
+  150:"BEYZA ATANIRSAM BANA PETİTO AL",
+  180:"YETER BU KADAR MOTİVASYON ÇALIŞIN İŞTE"
+};
+
+let history=JSON.parse(localStorage.getItem('pomodoroHistory'))||[];
+
+function updateDisplay(){
+  let elapsed=Math.floor((Date.now() - startTime)/1000) + pausedTime;
+  let h=Math.floor(elapsed/3600), m=Math.floor((elapsed%3600)/60), s=elapsed%60;
+  document.getElementById("time").innerText=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+  
+  let minsPassed=Math.floor(elapsed/60);
+  if(messages[minsPassed]) showMessage(messages[minsPassed]);
+  
+  // Pomodoro mod kontrol
+  if(pomodoroMode){
+    if(!inBreak && elapsed>=lessonSeconds){
+      inBreak=true;
+      recordSession('Ders',lessonSeconds);
+      document.getElementById('alarm-sound').play();
+      startTime=Date.now(); pausedTime=0;
+      showMessage(`Ders bitti! ${breakSeconds/60} dk mola zamanı ☕`);
+    } else if(inBreak && elapsed>=breakSeconds){
+      inBreak=false;
+      recordSession('Mola',breakSeconds);
+      document.getElementById('alarm-sound').play();
+      startTime=Date.now(); pausedTime=0;
+      showMessage(`Mola bitti! Tekrar ders zamanı 📚`);
+    }
+  }
+  
+  if(remainingMessageTime>0){
+    remainingMessageTime--;
+    if(remainingMessageTime<=0) document.getElementById("message").innerText="";
+  }
+}
+
+function showMessage(msg){
+  document.getElementById("message").innerText=msg;
+  remainingMessageTime=60;
+  if(Notification.permission==="granted"){
+    navigator.serviceWorker.ready.then(reg=>{
+      reg.showNotification("Motivasyon Mesajı",{body:msg, icon:"icon.png"});
+    });
+  }
+}
+
+function startTimer(){
+  if(!running){
+    startTime=Date.now();
+    timer=setInterval(updateDisplay,1000);
+    running=true;
+  }
+}
+
+function stopTimer(){
+  if(running){
+    pausedTime += Math.floor((Date.now() - startTime)/1000);
+    clearInterval(timer);
+    running=false;
+  }
+}
+
+function resetTimer(){
+  clearInterval(timer); running=false; pausedTime=0; startTime=Date.now();
+  inBreak=false; pomodoroMode=null; lessonSeconds=25*60; breakSeconds=5*60;
+  document.getElementById("message").innerText="Kronometre sıfırlandı";
+  updateDisplay();
+}
+
+// Geçmiş kaydı
+function recordSession(type,durationSec){
+  const now=new Date();
+  history.push({date:now.toISOString(), type:type, duration:durationSec});
+  localStorage.setItem('pomodoroHistory',JSON.stringify(history));
+  updateHistoryTable();
+}
+
+function updateHistoryTable(){
+  const tbody=document.getElementById("history-body");
+  tbody.innerHTML="";
+  const now=new Date();
+  let weeklyTotal=0, monthlyTotal=0, weeklyCount=0;
+  history.forEach(item=>{
+    const d=new Date(item.date);
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${d.toLocaleDateString()}</td><td>${item.type}</td><td>${formatTime(item.duration)}</td>`;
+    tbody.appendChild(tr);
+    const diff=(now-d)/(1000*60*60*24);
+    if(diff<=7){ weeklyTotal+=item.duration; weeklyCount++;}
+    if(diff<=30) monthlyTotal+=item.duration;
+  });
+  document.getElementById("weekly-total").innerText=`Haftalık Toplam: ${formatTime(weeklyTotal)}`;
+  document.getElementById("monthly-total").innerText=`Aylık Toplam: ${formatTime(monthlyTotal)}`;
+  document.getElementById("weekly-average").innerText=`Haftalık Ortalama: ${weeklyCount? formatTime(Math.floor(weeklyTotal/weeklyCount)):'00:00'}`;
+}
+
+function formatTime(sec){
+  let h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60);
+  return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+}
+
+// Butonlar
+document.getElementById("start").onclick=startTimer;
+document.getElementById("stop").onclick=stopTimer;
+document.getElementById("reset").onclick=resetTimer;
+document.getElementById("theme").onclick=function(){document.body.classList.toggle("dark");};
+document.getElementById("mode25").onclick=function(){pomodoroMode="short";lessonSeconds=25*60;breakSeconds=5*60;resetTimer();showMessage("Pomodoro: 25 dk Ders + 5 dk Mola modu seçildi ✅");};
+document.getElementById("mode50").onclick=function(){pomodoroMode="long";lessonSeconds=50*60;breakSeconds=10*60;resetTimer();showMessage("Pomodoro: 50 dk Ders + 10 dk Mola modu seçildi ✅");};
+
+// Bildirim izni
+if("Notification" in window && Notification.permission!=="
